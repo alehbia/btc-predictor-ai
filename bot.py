@@ -24,6 +24,98 @@ def pct(x):
     return "—" if x is None else f"{100*x:.1f}%"
 def val(x,d=2):
     return "—" if x is None else f"{x:,.{d}f}".replace(","," ")
+class HTMLMessage(str):
+    """Only our controlled report templates use Telegram HTML formatting."""
+
+def ru_num(x,d=2):
+    if x is None:
+        return "—"
+    return f"{x:,.{d}f}".replace(","," ").replace(".",",")
+
+def ru_pct(x,d=1):
+    return "—" if x is None else ru_num(100*x,d)+"%"
+
+def money_short(x):
+    if x>=1_000_000:
+        return ru_num(x/1_000_000,2)+" млн"
+    if x>=1000:
+        return ru_num(x/1000,1)+" тыс."
+    return ru_num(x,0)
+
+def preference(share):
+    """Descriptive display convention only: at least 55% on one side."""
+    if share is None:
+        return 0
+    if share>=.55:
+        return 1
+    if share<=.45:
+        return -1
+    return 0
+
+def forecast_conclusion(p):
+    # Use the existing alert thresholds for strong directional language.
+    # This never creates, modifies, or authorizes a signal or a trade.
+    yes,direction=signal(p)
+    risk=p[1]+p[2]
+    if yes:
+        word="роста" if direction==1 else "падения"
+        return f"🔔 Повышен риск {word} на 2% и более."
+    if risk>=.5:
+        return "⚠️ Риск сильного движения заметен, направление неясно."
+    if risk>=.35:
+        return "🟡 Сильное движение менее вероятно, но риск заметен."
+    return "⚪ Сильное движение маловероятно. Выраженного сигнала нет."
+
+def funding_display(rate):
+    p=100*rate
+    if p==0:
+        return "0%", "Ставка равна нулю: расчётное финансирование отсутствует."
+    sign="+" if p>0 else "−"
+    magnitude=abs(p)
+    if magnitude<.000001:
+        shown=("менее 0,000001% по модулю ("+sign+")")
+    else:
+        shown=sign+f"{magnitude:.6f}".rstrip("0").rstrip(".").replace(".",",")+"%"
+    payer=("Участники с позициями на рост платят участникам с позициями на падение."
+           if p>0 else "Участники с позициями на падение платят участникам с позициями на рост.")
+    if magnitude<.001:
+        payer="Ставка очень близка к нулю. "+payer
+    return shown,payer
+
+def book_block(data,exchange,currency):
+    if not data:
+        return f"<b>{exchange}</b> — данных нет.",None
+    b=data["bid_value"]; a=data["ask_value"]
+    if b+a<=0:
+        return f"<b>{exchange}</b> — нет заявок в выбранной зоне.",None
+    share=b/(b+a)
+    side=preference(share)
+    note={1:"Заявок на покупку заметно больше.",-1:"Заявок на продажу заметно больше.",
+          0:"Объёмы заявок примерно равны."}[side]
+    return (f"<b>{exchange}</b>\n"
+            f"🟢 Хотят купить: {money_short(b)} {currency} ({ru_pct(share)})\n"
+            f"🔴 Хотят продать: {money_short(a)} {currency} ({ru_pct(1-share)})\n"
+            f"{note}"),side
+
+def market_conclusion(sides,trade_side):
+    # Limit-order queues and completed trades are different evidence.
+    a,b=sides
+    known=[x for x in (a,b,trade_side) if x is not None]
+    if 1 in known and -1 in known:
+        return "Показатели расходятся: однозначного направления не видно."
+    if a==b==trade_side and a in (1,-1):
+        word="покупку" if a==1 else "продажу"
+        return f"На обеих биржах больше заявок на {word}; последние сделки показывают то же направление."
+    if a==b and a in (1,-1):
+        word="покупку" if a==1 else "продажу"
+        return f"На обеих биржах больше заявок на {word}, но фактические сделки не дают столь же ясного подтверждения."
+    if trade_side in (1,-1):
+        word="покупатели" if trade_side==1 else "продавцы"
+        return f"В последних сделках активнее {word}; однозначного подтверждения от двух стаканов нет."
+    if not known:
+        return "Недостаточно данных для оценки."
+    return "Выраженного единого перевеса покупателей или продавцов не видно."
+
 def button(text,action):
     return {"text":text,"callback_data":action}
 def menu(admin=False):
@@ -45,6 +137,7 @@ class Telegram:
         return j.get("result")
     def send(self,uid,text,keyboard=None):
         args={"chat_id":uid,"text":text[:4000],"link_preview_options":{"is_disabled":True}}
+        if isinstance(text,HTMLMessage): args["parse_mode"]="HTML"
         if keyboard: args["reply_markup"]=keyboard
         return self.call("sendMessage",**args)
 
@@ -83,52 +176,127 @@ class App:
         rows=self.db.latest_predictions()
         now=int(time.time())
         if not rows:
-            _,_,n=self.db.candle_bounds()
-            return f"📈 Прогнозов пока нет. Свечей в базе: {n}.\nНужно накопить историю, обучить модель и дождаться новой закрытой свечи."
-        parts=["📈 BTC/USDT — прогнозы от закрытой 15-минутной свечи",
-               "Три сценария: первым достигнут +2%, первым −2%, либо порог не достигнут. Оценки модели, не гарантии."]
+            return HTMLMessage("📈 <b>Прогноз Bitcoin</b>\n\n"
+                               "Первый прогноз ещё готовится. Бот собирает данные и обучается.\n"
+                               "Попробуйте немного позже.")
+        rows.sort(key=lambda r:r["horizon"])
+        newest=max(rows,key=lambda r:r["issued"])
+        shared_ref=(newest["ts"],newest["price"])
+        parts=["📈 <b>Прогноз Bitcoin</b>",
+               f"Цена BTC на момент прогноза: <b>{ru_num(newest['price'])} USDT</b>\n"
+               f"Обновлено: {utc(newest['ts']+cfg.INTERVAL)}",
+               "Модель оценивает, что произойдёт первым: рост на 2%, падение на 2% или ни одно из этих движений."]
+        gates={r["horizon"]:bool(r["qualified"]) and public_gate(self.db,r["horizon"]) for r in rows}
+        if not any(gates.values()):
+            parts.append("🧪 Эксперимент: точность прогнозов пока проверяется.")
         for r in rows:
-            stale=now-r["issued"]>2*cfg.INTERVAL
-            gate=bool(r["qualified"]) and public_gate(self.db,r["horizon"])
-            parts.append(f"{r['horizon']/4:g} ч · поколение #{r['model_id']}"+
-                (" · УСТАРЕЛ" if stale else (" · прошёл текущий порог проверки" if gate else " · эксперимент"))+
-                f"\nЦена отсчёта: {val(r['price'])} USDT, {utc(r['ts']+cfg.INTERVAL)}"+
-                f"\nЗаписан: {utc(r['issued'])}"+
-                f"\n↑ {pct(r['p1'])} · ↓ {pct(r['p2'])} · без порога {pct(r['p0'])}"+
-                (f"\nИтог: {LABELS.get(r['outcome'],'ожидается')}" if r["outcome"] is not None else ""))
-        parts.append(DISCLAIMER)
-        return "\n\n".join(parts)
+            h=r["horizon"]
+            gate=gates[h]
+            p=[r["p0"],r["p1"],r["p2"]]
+            period={4:"Ближайший час",8:"Ближайшие 2 часа",16:"Ближайшие 4 часа"}.get(h,f"Ближайшие {h/4:g} ч")
+            text=f"⏱ <b>{period}</b>"
+            if (r["ts"],r["price"])!=shared_ref:
+                text+=f"\nЦена тогда: {ru_num(r['price'])} USDT · {utc(r['ts']+cfg.INTERVAL)}"
+            text+=(f"\n🟢 Рост от 2%: {ru_pct(p[1])}"
+                   f"\n🔴 Падение от 2%: {ru_pct(p[2])}"
+                   f"\n⚪ Изменение менее 2%: {ru_pct(p[0])}")
+            expires=r["ts"]+(h+1)*cfg.INTERVAL
+            outcome=r.get("outcome")
+            if outcome is not None:
+                result={0:"цена не достигла движения на 2%.",1:"цена сначала выросла на 2%.",
+                        2:"цена сначала упала на 2%.",3:"не удалось определить порядок движения.",
+                        -1:"не хватило данных для проверки."}.get(outcome,"результат неизвестен.")
+                text+=f"\n<b>Итог прошлого прогноза: {result}</b>"
+            elif now>=expires:
+                text+="\n<b>⌛ Срок прогноза истёк. Ожидается проверка результата.</b>"
+            elif now-r["issued"]>2*cfg.INTERVAL:
+                text+="\n<b>⚠️ Прогноз устарел. Ожидаются свежие данные.</b>"
+            else:
+                text+=f"\n<b>Вывод: {forecast_conclusion(p)}</b>"
+            if not gate and any(gates.values()):
+                text+="\nЭкспериментальная оценка."
+            parts.append(text)
+        parts.append("Оценки вероятностные, не гарантируют результат. Не являются советом купить или продать.")
+        return HTMLMessage("\n\n".join(parts))
+
     def market_text(self):
         ts,c=self.db.last_snapshot()
         lo,hi,n=self.db.candle_bounds()
-        lines=["📊 Рынок — реальные данные, не прогноз",f"Свечи: {n} · последняя закрыта {utc(hi+cfg.INTERVAL) if hi else '—'}"]
-        recent=self.db.candles(max(0,(hi or 0)-17*cfg.INTERVAL))
+        now=int(time.time())
+        parts=["📊 <b>Что происходит на рынке Bitcoin</b>"]
+        if hi is not None:
+            recent=self.db.candles(max(0,hi-17*cfg.INTERVAL))
+        else:
+            recent=[]
         if recent:
             r=recent[-1]
-            lines.append(f"BTC/USDT: {val(r[4])} · объём свечи {val(r[5],3)} BTC")
+            close_ts=r[0]+cfg.INTERVAL
+            text=(f"💰 Цена BTC: <b>{ru_num(r[4])} USDT</b>\n"
+                  f"Последняя закрытая свеча: {utc(close_ts)}")
+            if now-close_ts>2*cfg.INTERVAL:
+                text+=" · ⚠️ данные устарели"
             if len(recent)>=5 and recent[-1][0]-recent[-5][0]==4*cfg.INTERVAL:
-                lines.append(f"За час по закрытым свечам: {pct(r[4]/recent[-5][4]-1)}")
-        if not ts:
-            lines.append("Снимков пока нет.")
+                change=r[4]/recent[-5][4]-1
+                if abs(change)<.0005:
+                    text+="\nЗа последний час: цена почти не изменилась (менее 0,05%)."
+                else:
+                    direction="подорожал" if change>0 else "подешевел"
+                    text+=f"\nЗа последний час: {direction} на {ru_pct(abs(change))}."
+            text+=f"\nЗа последние закрытые 15 мин наторговано: {ru_num(r[5],3)} BTC."
+            parts.append(text)
         else:
-            lines.append(f"Снимок {utc(ts)}"+(" · УСТАРЕЛ" if time.time()-ts>cfg.CONTEXT_SECONDS*3 else ""))
-        for key in ("Binance стакан","Kraken стакан"):
-            s=c.get(key)
-            if not s:
-                lines.append(f"{key}: нет данных"); continue
-            lines.append(f"{key}: mid {val(s['mid'])} · дисбаланс {pct(s['imbalance'])}\n"
-                         f"Заявки bid/ask в пределах 0,5% и полученных уровней: {val(s['bid_value'],0)} / {val(s['ask_value'],0)}"
-                         f" · уровней {s['levels']}")
+            parts.append("Цена пока недоступна. Бот загружает историю.")
+        if not ts:
+            parts.append("Нет свежих данных по заявкам, сделкам и фьючерсам. Попробуйте позже.")
+            return HTMLMessage("\n\n".join(parts))
+        stale=now-ts>cfg.CONTEXT_SECONDS*3
+        parts.append(f"Рыночные данные: {utc(ts)}"+(" · ⚠️ старый снимок" if stale else ""))
+        parts.append("📚 <b>Кто хочет купить и кто хочет продать?</b>\n"
+                     "Учитываются только ближайшие к рыночной цене заявки (не дальше 0,5%, в доступной части стакана). "
+                     "Заявки могут быть отменены, это не совершённые сделки.")
+        sides=[]
+        for key,name,unit in (("Binance стакан","Binance","USDT"),("Kraken стакан","Kraken","USD")):
+            text,side=book_block(c.get(key),name,unit)
+            parts.append(text); sides.append(side)
+
         t=c.get("Binance сделки")
-        if t:
-            frac=t["buy"]/(t["buy"]+t["sell"]) if t["buy"]+t["sell"] else None
-            lines.append(f"Агрессивные покупки: {pct(frac)} · {t['count']} агрег. сделок за ~{t['seconds']:.0f} c, до {utc(t['end'])}\n"
-                         f"Крупнейшая агрегированная сделка: {val(t['largest'],0)} USDT")
+        trade_side=None
+        if t and t["buy"]+t["sell"]>0:
+            share=t["buy"]/(t["buy"]+t["sell"])
+            trade_side=preference(share)
+            what={1:"Покупатели активнее.",-1:"Продавцы активнее.",0:"Покупатели и продавцы почти одинаково активны."}[trade_side]
+            age=max(0,now-t["end"])
+            oldtrades=age>cfg.CONTEXT_SECONDS*3
+            if oldtrades: trade_side=None
+            parts.append("💸 <b>Что реально купили и продали на Binance</b>\n"
+                         f"Покупатели инициировали: {ru_pct(share)}\n"
+                         f"Продавцы инициировали: {ru_pct(1-share)}\n"
+                         f"Доли денежного объёма за {ru_num(t['seconds']/60,1)} мин ({t['count']} групп сделок), до {utc(t['end'])}."
+                         +(" · ⚠️ устарело" if oldtrades else "")+
+                         f"\nКрупнейшая группа сделок: {money_short(t['largest'])} USDT.\n"
+                         f"<b>{what}</b>")
+        else:
+            parts.append("💸 <b>Реальные сделки</b> — данные пока недоступны.")
+
         oi=c.get("Binance OI"); funding=c.get("Binance funding")
-        lines.append(f"Open Interest: {val(oi['btc'],2)+' BTC' if oi else 'нет данных'}")
-        lines.append(f"Последнее финансирование: {pct(funding['rate']) if funding else 'нет данных'}")
-        lines.append("Стакан — снимок, не обещание исполнения. OI не определяет направление. Контекстные модели обучаются после накопления собственных снимков; новости используются как интенсивность заголовков, не оценка смысла.")
-        return "\n\n".join(lines)
+        future=["🔮 <b>Фьючерсы Binance</b>"]
+        if oi:
+            future.append(f"Незакрытые контракты: {ru_num(oi['btc'],2)} BTC. "
+                          "Это размер открытых фьючерсных позиций, а не новые покупки и не направление цены.")
+        else:
+            future.append("Нет данных по объёму незакрытых контрактов.")
+        if funding:
+            value,meaning=funding_display(funding["rate"])
+            future.append(f"Ставка финансирования: {value}.\n{meaning} "
+                          "Эта плата помогает удерживать цену бессрочного фьючерса близко к обычной цене BTC.")
+        else:
+            future.append("Нет данных по ставке финансирования.")
+        parts.append("\n".join(future))
+        conclusion=("Данные устарели — нельзя судить о текущем рынке." if stale
+                    else market_conclusion(sides,trade_side))
+        parts.append("📌 <b>Вывод по рынку</b>\n"+conclusion+
+                     "\nЭто описание текущих данных, не прогноз роста или падения.")
+        return HTMLMessage("\n\n".join(parts))
     def news_text(self):
         rows=self.db.news()
         if not rows: return "📰 Заголовков ещё нет. Проверьте раздел «Источники»."
@@ -319,7 +487,15 @@ class App:
             if not candidates or not self.db.reserve_alert(uid,now): continue
             prob,d,r,gate=candidates[0]
             text="🚨 Возможное сильное движение" if gate else "🧪 Экспериментальное предупреждение (владелец)"
-            text+=f"\nBTC/USDT {val(r['price'])} · {r['horizon']/4:g} ч\n{LABELS[d]}: оценка {pct(prob)}\nОтсчёт: {utc(r['ts']+cfg.INTERVAL)}\n"+DISCLAIMER
+            direction="рост" if d==1 else "падение"
+            risk=r["p1"]+r["p2"]
+            text=HTMLMessage(f"<b>{text}</b>\n\n"
+                f"Цена BTC: {ru_num(r['price'])} USDT · {utc(r['ts']+cfg.INTERVAL)}\n"
+                f"В ближайшие {r['horizon']/4:g} ч возможно движение на 2% и более.\n"
+                f"Вероятнее: {direction} ({ru_pct(prob)}).\n"
+                f"Вероятность сильного движения в любую сторону: {ru_pct(risk)}.\n\n"
+                f"<b>Вывод: {forecast_conclusion([r['p0'],r['p1'],r['p2']])}</b>\n"
+                +DISCLAIMER)
             self.send(uid,text)
             time.sleep(.10)
     def handle(self,update):
