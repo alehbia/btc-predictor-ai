@@ -1,0 +1,2 @@
+# BTC Predictor AI 1.0 uses only the Python standard library (3.10+).
+# No pip packages, paid AI services or exchange API key required.

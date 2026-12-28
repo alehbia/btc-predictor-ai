@@ -1,0 +1,48 @@
+BTC Predictor AI 1.0 — проверка разработки, 28.12.2026
+Среда: Python 3.12.16; SQLite и стандартная библиотека.
+1. Реальные сетевые проверки (без Telegram и биржевых API-ключей):
+   Binance BTCUSDT свечи, стакан, агрегированные сделки, OI и funding: OK.
+   Kraken BTC/USD стакан: OK.
+   RSS Fed monetary policy: 15 заголовков, BLS: 1, Cointelegraph: 30.
+2. Реальный пробный цикл на 14-дневной истории:
+   Получено 1345 закрытых свечей. Обучено 3 модели (1, 2, 4 ч).
+   Контекстных моделей 0 — собственных снимков пока недостаточно.
+   Последний цикл не записал прогноз, поскольку закрылось окно свежести.
+   Предыдущий пробный цикл записал 3 перспективных прогноза; результаты
+   этих прогнозов здесь не оцениваются.
+   Отложенная проверка (конкретный малый тест, НЕ доказательство эффективности):
+     1 ч: 320 примеров, log loss 0.0490 / baseline 0.0593, допуск НЕТ.
+     2 ч: 319 примеров, log loss 0.1727 / baseline 0.1996, допуск НЕТ.
+     4 ч: 317 примеров, log loss 0.5425 / baseline 0.5704, допуск НЕТ.
+   Все модели НЕ прошли порог сильных сигналов на этом коротком тесте.
+   Коммерческие продажи по умолчанию выключены.
+3. Автоматические тесты (имитация Telegram API, локальная SQLite):
+test_access_and_billing_disabled (test_agent.Tests.test_access_and_billing_disabled) ... ok
+test_alert_optin_and_cooldown (test_agent.Tests.test_alert_optin_and_cooldown) ... ok
+test_backup (test_agent.Tests.test_backup) ... ok
+test_book (test_agent.Tests.test_book) ... ok
+test_closed_candles_only (test_agent.Tests.test_closed_candles_only) ... ok
+test_context_asof (test_agent.Tests.test_context_asof) ... ok
+test_feed (test_agent.Tests.test_feed) ... ok
+test_gap (test_agent.Tests.test_gap) ... ok
+test_label_up_down_ambiguous_gap (test_agent.Tests.test_label_up_down_ambiguous_gap) ... ok
+test_menus_empty_store (test_agent.Tests.test_menus_empty_store) ... ok
+test_mock_subscription_handlers (test_agent.Tests.test_mock_subscription_handlers) ... ok
+test_model_train_embargo (test_agent.Tests.test_model_train_embargo) ... ok
+test_no_feature_lookahead (test_agent.Tests.test_no_feature_lookahead) ... ok
+test_payment_binding_and_idempotence (test_agent.Tests.test_payment_binding_and_idempotence) ... ok
+test_prediction_idempotent_and_settlement (test_agent.Tests.test_prediction_idempotent_and_settlement) ... ok
+test_public_gate_requires_real_history (test_agent.Tests.test_public_gate_requires_real_history) ... ok
+test_trial (test_agent.Tests.test_trial) ... ok
+
+----------------------------------------------------------------------
+Ran 17 tests in 0.948s
+
+OK
+
+4. Ограничения проверки:
+   Реальное подключение к вашему новому Telegram-боту, платежи Stars,
+   вывод средств и конкретный сервер SillyDev не проверялись.
+   Полная двухлетняя загрузка, контекстное обучение после накопления данных,
+   длительная эксплуатация и точность прогнозов в будущем не проверялись.
+   Компиляция Python всех исходников прошла после финальной правки.
